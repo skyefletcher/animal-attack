@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101831">
-  <meta name="description" content="Run, jump, and stomp your way to the summit in Frostpaw Pass.">
+  <meta name="description" content="Guide a white wolf through snowy ledges and a giant worm's cavern to reach the summit.">
   <title>Frostpaw Pass</title>
   <style>
 :root {
@@ -85,6 +85,7 @@ button:focus-visible { outline: 3px solid white; outline-offset: 4px; }
 }
 .hearts .empty { color: #536489; }
 .route-labels { display: flex; justify-content: space-between; gap: 6px; margin-bottom: 5px; }
+.route-labels span:last-child { text-align: right; }
 progress {
   width: 100%;
   height: 6px;
@@ -258,28 +259,28 @@ kbd {
       <div class="health">
         <span class="crest" aria-hidden="true"></span>
         <div>
-          <div class="label" id="form">Wolf</div>
+          <div class="label" id="form">White wolf</div>
           <div class="hearts" id="hearts" role="img" aria-label="5 of 5 hearts">♥♥♥♥♥</div>
         </div>
       </div>
       <div class="route">
-        <div class="route-labels"><span>Trailhead</span><span>Summit</span></div>
-        <progress id="route" aria-label="Progress to the summit" value="0" max="100"></progress>
+        <div class="route-labels"><span id="stage-name">Level 1 · Frostpaw Pass</span><span id="stage-goal">Wormhole</span></div>
+        <progress id="route" aria-label="Progress through the current stage" value="0" max="100"></progress>
       </div>
       <div class="counter"><span class="label">Score</span><span id="score">0000</span></div>
       <div class="counter"><span class="label">Time</span><span id="clock">0:00</span></div>
     </header>
 
     <section class="stage" aria-label="Game screen" id="stage">
-      <canvas id="trail" width="960" height="540" tabindex="-1" aria-label="Snowy mountain level. Use the arrow keys and Space to play.">
+      <canvas id="trail" width="960" height="540" tabindex="-1" aria-label="Snowy mountain platformer. Use the arrow keys and Space to play.">
         Frostpaw Pass requires a browser with canvas support.
       </canvas>
       <div class="overlay menu" id="menu">
         <div class="menu-content">
           <h1>Frostpaw <span>Pass</span></h1>
-          <p>Collect crystals, stomp spiders, and race your wolf to the snowy summit.</p>
+          <p>Guide a white wolf past spiders and a giant worm to reach the snowy summit.</p>
           <button class="primary" id="start" type="button"><span class="play-symbol" aria-hidden="true"></span>Play</button>
-          <p class="menu-note">One level · Under 3 minutes</p>
+          <p class="menu-note">Jump or bite to attack</p>
         </div>
       </div>
       <div class="overlay results" id="results" hidden>
@@ -309,13 +310,15 @@ kbd {
         <span><kbd aria-label="Up">↑</kbd> Look up</span>
         <span><kbd aria-label="Down">↓</kbd> Crouch</span>
         <span><kbd>Space</kbd> Jump</span>
+        <span><kbd>X</kbd> Bite</span>
       </div>
       <div class="touch-controls" aria-label="Touch controls">
         <button type="button" data-key="ArrowLeft" aria-label="Move left">←</button>
         <button type="button" data-key="ArrowRight" aria-label="Move right">→</button>
         <button type="button" data-key="Space" class="touch-jump">Jump</button>
+        <button type="button" data-key="KeyX">Bite</button>
       </div>
-      <div class="tip"><span class="mushroom-icon" aria-hidden="true"></span>Mushrooms turn you into a polar bear.</div>
+      <div class="tip" id="play-tip"><span class="mushroom-icon" aria-hidden="true"></span><span id="tip-text">Mushrooms turn you into a polar bear.</span></div>
     </footer>
     <p class="sr-only" id="announcer" role="status"></p>
   </main>
@@ -326,28 +329,59 @@ const WIDTH = 960;
 const HEIGHT = 540;
 const STEP = 1 / 120;
 const LEVEL_END = 10600;
-const SUMMIT = 10370;
 const START = 125;
 const HEARTS = 5;
 const GRAVITY = 1180;
+const CAVE_FLOOR = 452;
+const INSIDE_FLOOR = 447;
+const DEAD_WORM_X = 484;
+const CAVE_EXIT = 886;
+const BURROWS = [390, 700, 546];
+const WORM_PHASES = { rumble: .9, rise: .4, exposed: 2.7, sink: .35, grab: .95 };
+const NEXT_WORM_PHASE = { rumble: "rise", rise: "exposed", exposed: "sink", sink: "rumble" };
 const STORAGE_KEY = "frostpaw-pass-leaderboard";
-const controls = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space"]);
+const controls = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space", "KeyX"]);
+const FORM_NAMES = { wolf: "White wolf", bear: "Polar bear", eagle: "White eagle" };
 
 // Ground ledges are ordered along the route. Each pair of ledges has a jumpable gap.
-const ground = [
+const mountainGround = [
   [0, 655, 446], [762, 1300, 420], [1419, 1940, 460], [2064, 2620, 411],
   [2730, 3145, 384], [3258, 3890, 440], [4007, 4630, 412], [4746, 5345, 374],
   [5475, 6030, 426], [6155, 6530, 402], [6648, 7190, 354], [7318, 7890, 410],
   [8020, 8575, 376], [8695, 9190, 341], [9318, 9825, 399], [9950, LEVEL_END, 358],
 ];
-const shelves = [
+const mountainShelves = [
   [314, 479, 357], [968, 1133, 335], [1580, 1770, 365], [2240, 2418, 329],
   [2785, 2970, 291], [3500, 3680, 350], [4210, 4380, 324], [4950, 5142, 284],
   [5645, 5805, 344], [6217, 6360, 312], [6815, 7020, 270], [7500, 7680, 323],
   [8220, 8405, 285], [8837, 9020, 255], [9464, 9655, 309], [10055, 10215, 268],
 ];
-const platforms = [...ground, ...shelves];
-const mushroomGround = new Set([3, 7, 10, 13]);
+const ridgeOffset = mountainGround[8][0];
+const ridgeGround = mountainGround.slice(8).map(([left, right, y]) => [left - ridgeOffset, right - ridgeOffset, y]);
+const ridgeShelves = mountainShelves.slice(8).map(([left, right, y]) => [left - ridgeOffset, right - ridgeOffset, y]);
+const PASS = {
+  name: "Level 1 · Frostpaw Pass", goal: "Wormhole", right: 5500, finish: 5440,
+  ground: mountainGround.slice(0, 8), shelves: mountainShelves.slice(0, 8),
+  holes: [[3145, 3258, 384], [5345, 5500, 374]], mushrooms: [3, 7], spiderSpeed: 1,
+};
+const CAVE = {
+  name: "Worm cavern", right: WIDTH,
+  ground: [[0, WIDTH, CAVE_FLOOR]], shelves: [[215, 330, 375], [765, 878, 375]],
+};
+const INSIDE = {
+  name: "Inside the worm", right: 1695,
+  ground: [[0, 1695, INSIDE_FLOOR]],
+  shelves: [[305, 427, 378], [485, 658, 365], [758, 916, 382], [1019, 1209, 360], [1317, 1450, 380]],
+};
+const GERM_PATROLS = [
+  [310, 484, INSIDE_FLOOR], [490, 672, INSIDE_FLOOR], [695, 855, INSIDE_FLOOR],
+  [862, 1023, INSIDE_FLOOR], [1055, 1230, INSIDE_FLOOR], [1250, 1416, INSIDE_FLOOR],
+  [1450, 1635, INSIDE_FLOOR], [508, 635, 365], [1041, 1190, 360],
+];
+const RIDGE = {
+  name: "Level 2 · Summit Ridge", goal: "Summit", right: LEVEL_END - ridgeOffset, finish: 10370 - ridgeOffset,
+  ground: ridgeGround, shelves: ridgeShelves, holes: [], mushrooms: [0, 2, 5], spiderSpeed: 1.24,
+};
 
 const canvas = document.querySelector("#trail");
 const ctx = canvas.getContext("2d");
@@ -358,6 +392,10 @@ const retryButton = document.querySelector("#retry");
 const backButton = document.querySelector("#back");
 const heartsLabel = document.querySelector("#hearts");
 const formLabel = document.querySelector("#form");
+const stageName = document.querySelector("#stage-name");
+const stageGoal = document.querySelector("#stage-goal");
+const tipText = document.querySelector("#tip-text");
+const mushroomIcon = document.querySelector(".mushroom-icon");
 const route = document.querySelector("#route");
 const scoreLabel = document.querySelector("#score");
 const clockLabel = document.querySelector("#clock");
@@ -371,21 +409,50 @@ let mode = "menu";
 let run = createRun();
 let leaders = readLeaders();
 let jumpBuffer = 0;
+let biteBuffer = 0;
 let previousFrame = 0;
 let accumulator = 0;
 
 function createRun() {
-  const spiders = [];
+  const player = { hearts: HEARTS, form: "wolf" };
+  return { player, elapsed: 0, score: 0, ...createStage(PASS, player) };
+}
+
+function createStage(stage, player, escaped = false) {
+  const { ground, shelves } = stage;
+  const enemies = [];
   const pickups = [];
+  const worm = stage === CAVE ? { phase: escaped ? "dead" : "rumble", age: 0, burrow: 0, squeezed: false, eaten: false } : null;
+  const scene = {
+    stage, worm, enemies, pickups, effects: [], platforms: [...ground, ...shelves],
+    cameraX: 0, cameraY: 0, germsLeft: 0, clearTime: 0,
+  };
+
+  Object.assign(player, {
+    x: START, y: ground[0][2], vx: 0, vy: 0, direction: 1, grounded: true,
+    coyote: 0, invulnerable: 0, crouch: false, biteTime: 0, biteCooldown: 0, flaps: 2,
+  });
+
+  if (worm) {
+    if (!escaped) pickups.push({ x: 192, y: CAVE_FLOOR - 17, kind: "mushroom" });
+    return scene;
+  }
+  if (stage === INSIDE) {
+    for (const [index, [left, right, y]] of GERM_PATROLS.entries()) {
+      enemies.push({ left, right, y, x: (left + right) / 2, speed: (index % 2 ? -1 : 1) * 51, alive: true, germ: true });
+    }
+    scene.germsLeft = enemies.length;
+    return scene;
+  }
 
   ground.forEach(([left, right, top], index) => {
     if (index > 0 && index < ground.length - 1) {
-      spiders.push(spider(left + 125, right - 100, top, index));
+      enemies.push(spider(left + 125, right - 100, top, index, stage.spiderSpeed));
     }
-    if (mushroomGround.has(index)) {
+    if (stage.mushrooms.includes(index)) {
       pickups.push({ x: left + 66, y: top - 17, kind: "mushroom" });
     }
-    if (index === ground.length - 1) return;
+    if (index === ground.length - 1 || stage.holes.some(([edge]) => edge === right)) return;
     const next = ground[index + 1];
     const rise = Math.max(0, top - next[2]);
     const gap = next[0] - right;
@@ -399,27 +466,22 @@ function createRun() {
     }
   });
 
+  const spiderShelves = stage === PASS ? [5] : [1, 4, 6];
   shelves.forEach(([left, right, top], index) => {
     for (let dot = 0; dot < 3; dot++) {
       pickups.push({ x: left + 37 + dot * 39, y: top - 18, kind: "crystal" });
     }
-    if ([5, 9, 12].includes(index)) {
-      spiders.push(spider(left + 25, right - 24, top, index));
+    if (spiderShelves.includes(index)) {
+      enemies.push(spider(left + 25, right - 24, top, index, stage.spiderSpeed));
     }
   });
 
-  return {
-    player: {
-      x: START, y: ground[0][2], vx: 0, vy: 0, direction: 1,
-      hearts: HEARTS, bear: false, grounded: true, crouch: false,
-      coyote: 0, invulnerable: 0,
-    },
-    spiders, pickups, effects: [], elapsed: 0, score: 0, cameraX: 0, cameraY: 0,
-  };
+  return scene;
 }
 
-function spider(left, right, y, index) {
-  return { left, right, y, x: left + (right - left) * .48, speed: (39 + index % 4 * 9) * (index % 2 ? -1 : 1), alive: true };
+function spider(left, right, y, index, pace) {
+  const speed = (39 + index % 4 * 9) * (index % 2 ? -1 : 1) * pace;
+  return { left, right, y, x: left + (right - left) * .48, speed, alive: true };
 }
 
 function readLeaders() {
@@ -463,11 +525,12 @@ function clearInput() {
   keys.clear();
   touchKeys.clear();
   jumpBuffer = 0;
+  biteBuffer = 0;
 }
 
 function updateHud() {
-  const player = run.player;
-  const form = player.bear ? "Polar bear" : "Wolf";
+  const { player, stage, worm } = run;
+  const form = FORM_NAMES[player.form];
   const health = player.hearts + " of " + HEARTS + " hearts";
   if (formLabel.textContent !== form) formLabel.textContent = form;
   if (heartsLabel.getAttribute("aria-label") !== health || !heartsLabel.firstElementChild) {
@@ -481,7 +544,25 @@ function updateHud() {
   }
   const score = String(run.score).padStart(4, "0");
   const time = timeText(run.elapsed);
-  const progress = Math.round(clamp((player.x - START) / (SUMMIT - START), 0, 1) * 100);
+  let progress;
+  let goal = stage.goal;
+  let tip = "Mushrooms turn you into a polar bear.";
+  if (worm) {
+    progress = worm.phase === "dead" ? 100 : worm.phase === "grab" ? 50 : 0;
+    goal = worm.phase === "dead" ? "Summit Ridge" : "Giant worm";
+    tip = worm.phase === "dead" ? "Bite the defeated worm to become a white eagle." : "Stomp or bite the giant worm.";
+  } else if (stage === INSIDE) {
+    progress = Math.round((1 - run.germsLeft / GERM_PATROLS.length) * 100);
+    goal = run.germsLeft === 1 ? "1 germ left" : run.germsLeft + " germs left";
+    tip = "Bite or stomp every germ to escape.";
+  } else {
+    progress = Math.round(clamp((player.x - START) / (stage.finish - START), 0, 1) * 100);
+  }
+  if (player.form === "eagle") tip = "Tap jump in the air to flap. Hold to glide.";
+  if (tipText.textContent !== tip) tipText.textContent = tip;
+  mushroomIcon.hidden = tip !== "Mushrooms turn you into a polar bear.";
+  if (stageName.textContent !== stage.name) stageName.textContent = stage.name;
+  if (stageGoal.textContent !== goal) stageGoal.textContent = goal;
   if (scoreLabel.textContent !== score) scoreLabel.textContent = score;
   if (clockLabel.textContent !== time) clockLabel.textContent = time;
   if (route.value !== progress) route.value = progress;
@@ -495,7 +576,7 @@ function startRun() {
   menu.hidden = true;
   results.hidden = true;
   updateHud();
-  announce("Run started. Reach the summit.");
+  announce("Level one. Drop into a marked wormhole.");
   canvas.focus({ preventScroll: true });
 }
 
@@ -516,6 +597,8 @@ function finishRun(outcome) {
   const win = outcome === "summit";
   const title = win ? "Summit reached!" : "Run ended";
   let detail = "The spiders took your last heart.";
+  if (outcome === "worm") detail = "The giant worm took your last heart.";
+  if (outcome === "germs") detail = "The germs took your last heart.";
   if (win) {
     const finishBonus = 500 + Math.max(0, 180 - Math.ceil(run.elapsed)) * 5;
     run.score += finishBonus;
@@ -560,42 +643,160 @@ function isDown(key) {
 }
 
 function bodyHeight(player) {
-  if (player.crouch) return player.bear ? 27 : 22;
-  return player.bear ? 46 : 32;
+  if (player.crouch) return player.form === "bear" ? 27 : 22;
+  return player.form === "bear" ? 46 : 32;
+}
+
+function biteReaches(x, top, bottom, radius) {
+  const player = run.player;
+  const ahead = (x - player.x) * player.direction;
+  return player.biteTime > 0 && ahead >= -radius * .5 && ahead <= radius + 48 &&
+    player.y >= top && player.y - bodyHeight(player) <= bottom;
+}
+
+function changeStage(stage, message) {
+  Object.assign(run, createStage(stage, run.player, stage === CAVE && run.stage === INSIDE));
+  jumpBuffer = 0;
+  biteBuffer = 0;
+  updateHud();
+  announce(message);
+}
+
+function bitePlayer(distance, source) {
+  const player = run.player;
+  if (player.invulnerable) return false;
+  const absorbed = player.form === "bear";
+  if (absorbed) player.form = "wolf";
+  player.invulnerable = 1.15;
+  player.vx = (Math.sign(distance) || -player.direction) * 234;
+  player.vy = -260;
+  player.grounded = false;
+  if (absorbed) {
+    addEffect(player.x, player.y - 45, "White wolf", "#d6e4ff");
+    announce("The bite turned you back into a wolf.");
+  } else {
+    player.hearts--;
+    addEffect(player.x, player.y - 35, "−1 heart", "#ff9ab0");
+    announce(player.hearts + " hearts remaining.");
+    if (player.hearts === 0) {
+      finishRun(source);
+      return true;
+    }
+  }
+  return false;
+}
+
+function wormTop(worm) {
+  const height = 105;
+  const fraction = clamp(worm.age / WORM_PHASES[worm.phase], 0, 1);
+  if (worm.phase === "rise") return CAVE_FLOOR - height * fraction;
+  if (worm.phase === "sink") return CAVE_FLOOR - height * (1 - fraction);
+  if (worm.phase === "grab") return CAVE_FLOOR - height + Math.max(0, fraction - .4) * 105;
+  return CAVE_FLOOR - (worm.phase === "exposed" ? height : 0);
+}
+
+function stepWorm(dt, previousY, halfWidth) {
+  const { worm, player } = run;
+  if (worm.phase === "dead") {
+    if (!worm.eaten && biteReaches(DEAD_WORM_X - 24, CAVE_FLOOR - 40, CAVE_FLOOR, 70)) {
+      worm.eaten = true;
+      player.form = "eagle";
+      player.flaps = 2;
+      addEffect(player.x, player.y - 50, "White eagle!", "#fff3c2");
+      announce("White eagle. Tap jump in the air to flap, or hold jump to glide.");
+    }
+    if (player.x >= CAVE_EXIT && player.y <= CAVE_FLOOR + 2) {
+      changeStage(RIDGE, "Level two, Summit Ridge.");
+      return true;
+    }
+    return false;
+  }
+
+  worm.age += dt;
+  if (worm.phase === "grab") {
+    if (worm.age >= WORM_PHASES.grab) {
+      changeStage(INSIDE, "The worm swallowed you. Defeat all nine germs to escape.");
+    } else {
+      player.y = wormTop(worm) + 53;
+    }
+    return true;
+  }
+
+  if (worm.age >= WORM_PHASES[worm.phase]) {
+    if (worm.phase === "sink") worm.burrow = (worm.burrow + 1) % BURROWS.length;
+    worm.phase = NEXT_WORM_PHASE[worm.phase];
+    worm.age = 0;
+  }
+  if (worm.phase !== "exposed" && worm.phase !== "rise") return false;
+
+  const activeX = BURROWS[worm.burrow];
+  const top = wormTop(worm);
+  const distance = player.x - activeX;
+  const touching = Math.abs(distance) < halfWidth + 39 && player.y >= top &&
+    player.y - bodyHeight(player) < CAVE_FLOOR;
+  const stomped = touching && previousY <= top + 3 && player.vy > 0;
+  const attacked = stomped || biteReaches(activeX, top, CAVE_FLOOR, 39);
+  if (!touching && !attacked) return false;
+
+  worm.squeezed = !attacked;
+  if (worm.squeezed && bitePlayer(distance, "worm")) return true;
+  worm.phase = "grab";
+  worm.age = 0;
+  Object.assign(player, { x: activeX + 12, y: wormTop(worm) + 53, vx: 0, vy: 0, grounded: false, biteTime: 0 });
+  announce(worm.squeezed ? "The giant worm squeezed you and is about to swallow you." : "The giant worm caught you and is about to swallow you.");
+  return true;
 }
 
 function step(dt) {
-  const player = run.player;
-  const halfWidth = player.bear ? 22 : 16;
+  const { player, stage } = run;
+  const eagle = player.form === "eagle";
+  const halfWidth = player.form === "bear" ? 22 : 16;
   const previousY = player.y;
   const direction = Number(isDown("ArrowRight")) - Number(isDown("ArrowLeft"));
   player.crouch = player.grounded && isDown("ArrowDown");
   player.invulnerable = Math.max(0, player.invulnerable - dt);
   player.coyote = player.grounded ? .10 : Math.max(0, player.coyote - dt);
+  player.biteTime = Math.max(0, player.biteTime - dt);
+  player.biteCooldown = Math.max(0, player.biteCooldown - dt);
   jumpBuffer = Math.max(0, jumpBuffer - dt);
+  biteBuffer = Math.max(0, biteBuffer - dt);
   run.elapsed += dt;
 
+  if (run.worm?.phase === "grab") {
+    stepWorm(dt, previousY, halfWidth);
+    return;
+  }
+  if (biteBuffer > 0 && !player.biteCooldown) {
+    player.biteTime = .17;
+    player.biteCooldown = .34;
+    biteBuffer = 0;
+  }
   if (jumpBuffer > 0 && player.coyote > 0) {
-    player.vy = player.bear ? -565 : -530;
+    player.vy = player.form === "bear" ? -565 : -530;
     player.grounded = false;
     player.crouch = false;
     player.coyote = 0;
     jumpBuffer = 0;
+  } else if (jumpBuffer > 0 && eagle && player.flaps > 0) {
+    player.flaps--;
+    player.vy = -395;
+    jumpBuffer = 0;
   }
 
   if (direction) player.direction = direction;
-  const speed = player.crouch ? 99 : 252;
+  const speed = player.crouch ? 99 : eagle ? 292 : 252;
   const acceleration = player.invulnerable > .77 ? 450 : 1600;
   player.vx = approach(player.vx, direction * speed, acceleration * dt);
   player.vy += GRAVITY * dt;
-  player.x = clamp(player.x + player.vx * dt, halfWidth, LEVEL_END - halfWidth);
+  if (eagle && isDown("Space") && player.vy > 100) player.vy = Math.min(player.vy, 121);
+  player.x = clamp(player.x + player.vx * dt, halfWidth, stage.right - halfWidth);
   player.y += player.vy * dt;
   player.grounded = false;
 
   if (player.vy >= 0) {
     // The highest crossed surface wins, including when dropping through a gap between ledges.
     let landing = Infinity;
-    for (const [left, right, top] of platforms) {
+    for (const [left, right, top] of run.platforms) {
       if (player.x + halfWidth > left && player.x - halfWidth < right && previousY <= top && player.y >= top) {
         landing = Math.min(landing, top);
       }
@@ -604,16 +805,28 @@ function step(dt) {
       player.y = landing;
       player.vy = 0;
       player.grounded = true;
+      player.flaps = 2;
     }
   }
 
+  if (stage === PASS && stage.holes.some(([left, right, top]) =>
+    player.x > left && player.x < right && player.y > top + 30)) {
+    changeStage(CAVE, "Worm cavern. Stomp or bite the giant worm.");
+    return;
+  }
   if (player.y > 568) {
     finishRun("pit");
     return;
   }
+  if (run.worm && stepWorm(dt, previousY, halfWidth)) return;
 
-  for (const enemy of run.spiders) {
+  for (const enemy of run.enemies) {
     if (!enemy.alive) continue;
+    const distanceToPlayer = player.x - enemy.x;
+    if (enemy.germ && Math.abs(distanceToPlayer) < 154 && Math.abs(player.y - enemy.y) < 33) {
+      const target = clamp(player.x, enemy.left + 1, enemy.right - 1);
+      enemy.speed = approach(enemy.speed, Math.sign(target - enemy.x) * 74, 240 * dt);
+    }
     enemy.x += enemy.speed * dt;
     if (enemy.x < enemy.left || enemy.x > enemy.right) {
       enemy.x = clamp(enemy.x, enemy.left, enemy.right);
@@ -621,36 +834,36 @@ function step(dt) {
     }
 
     const distance = player.x - enemy.x;
-    const enemyTop = enemy.y - 21;
-    if (Math.abs(distance) >= halfWidth + 16 || player.y < enemyTop || player.y - bodyHeight(player) >= enemy.y - 3) {
-      continue;
-    }
-    if (previousY <= enemyTop + 3 && player.vy > 0) {
+    const enemyTop = enemy.y - (enemy.germ ? 25 : 21);
+    const contact = Math.abs(distance) < halfWidth + 16 && player.y >= enemyTop &&
+      player.y - bodyHeight(player) < enemy.y - 3;
+    const stomped = contact && previousY <= enemyTop + 3 && player.vy > 0;
+    if (stomped || biteReaches(enemy.x, enemyTop, enemy.y, 16)) {
       enemy.alive = false;
-      player.y = enemyTop;
-      player.vy = -322;
-      player.grounded = false;
-      run.score += 150;
-      addEffect(enemy.x, enemyTop, "+150", "#ffc59d");
-    } else if (!player.invulnerable) {
-      const protectedByBear = player.bear;
-      player.bear = false;
-      player.invulnerable = 1.15;
-      player.vx = (Math.sign(distance) || -player.direction) * 234;
-      player.vy = -260;
-      player.grounded = false;
-      if (protectedByBear) {
-        addEffect(player.x, player.y - 45, "Wolf", "#d6e4ff");
-        announce("The bite turned you back into a wolf.");
-      } else {
-        player.hearts--;
-        addEffect(player.x, player.y - 35, "−1 heart", "#ff9ab0");
-        announce(player.hearts + " hearts remaining.");
-        if (player.hearts === 0) {
-          finishRun("bites");
-          return;
-        }
+      if (stomped) {
+        player.y = enemyTop;
+        player.vy = -322;
+        player.grounded = false;
       }
+      const points = enemy.germ ? 100 : 150;
+      if (enemy.germ) run.germsLeft--;
+      run.score += points;
+      addEffect(enemy.x, enemyTop, "+" + points, enemy.germ ? "#ceffab" : "#ffc59d");
+    } else if (contact && bitePlayer(distance, enemy.germ ? "germs" : "bites")) {
+      return;
+    }
+  }
+
+  if (stage === INSIDE && run.germsLeft === 0) {
+    if (!run.clearTime) {
+      run.score += 600;
+      addEffect(player.x, player.y - 41, "Worm defeated! +600", "#ffe6b9");
+      announce("All germs defeated. The worm is dying.");
+    }
+    run.clearTime += dt;
+    if (run.clearTime > .9) {
+      changeStage(CAVE, "You escaped. Bite the defeated worm to become a white eagle, then head right.");
+      return;
     }
   }
 
@@ -658,10 +871,10 @@ function step(dt) {
     if (item.collected || Math.abs(player.x - item.x) > halfWidth + 12 ||
       item.y < player.y - bodyHeight(player) - 12 || item.y > player.y + 12) continue;
     item.collected = true;
-    if (item.kind === "mushroom") {
-      player.bear = true;
+    if (item.kind === "mushroom" && !eagle) {
+      player.form = "bear";
       addEffect(item.x, item.y - 10, "Polar bear!", "#eefcff");
-      announce("Polar bear power-up. Your next spider bite costs no heart.");
+      announce("Polar bear power-up. Your next bite costs no heart.");
     } else {
       run.score += 50;
       addEffect(item.x, item.y, "+50", "#a3ffe4");
@@ -671,10 +884,12 @@ function step(dt) {
   for (const effect of run.effects) effect.life -= dt;
   run.effects = run.effects.filter((effect) => effect.life > 0);
 
-  run.cameraX = approach(run.cameraX, clamp(player.x - WIDTH * .34, 0, LEVEL_END - WIDTH), 600 * dt);
-  const cameraTarget = (isDown("ArrowUp") ? -65 : 0) + Math.min(0, player.y - 240) * .55;
-  run.cameraY = approach(run.cameraY, cameraTarget, 210 * dt);
-  if (player.x >= SUMMIT && player.y <= ground.at(-1)[2] + 2) finishRun("summit");
+  run.cameraX = approach(run.cameraX, clamp(player.x - WIDTH * .34, 0, stage.right - WIDTH), 600 * dt);
+  if (stage !== CAVE) {
+    const cameraTarget = (isDown("ArrowUp") ? -65 : 0) + Math.min(0, player.y - 240) * .55;
+    run.cameraY = approach(run.cameraY, cameraTarget, 210 * dt);
+  }
+  if (stage === RIDGE && player.x >= stage.finish && player.y <= stage.ground.at(-1)[2] + 2) finishRun("summit");
 }
 
 function addEffect(x, y, label, color) {
@@ -692,6 +907,7 @@ window.addEventListener("keydown", (event) => {
   if (mode !== "playing" || !controls.has(event.code) || event.altKey || event.ctrlKey || event.metaKey) return;
   event.preventDefault();
   if (!isDown(event.code) && event.code === "Space") jumpBuffer = .13;
+  if (!isDown(event.code) && event.code === "KeyX") biteBuffer = .16;
   keys.add(event.code);
 });
 window.addEventListener("keyup", (event) => {
@@ -711,6 +927,7 @@ touchButtons.forEach((button) => {
     button.setPointerCapture(event.pointerId);
     const key = button.dataset.key;
     if (key === "Space" && !isDown(key)) jumpBuffer = .13;
+    if (key === "KeyX" && !isDown(key)) biteBuffer = .16;
     touchKeys.set(event.pointerId, key);
   });
   for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
@@ -789,13 +1006,27 @@ const glow = ctx.createRadialGradient(752, 135, 3, 752, 135, 255);
 glow.addColorStop(0, "#f8cebf78");
 glow.addColorStop(.52, "#eac4de2f");
 glow.addColorStop(1, "#ecc6e600");
+const ridgeSky = ctx.createLinearGradient(0, 0, 0, HEIGHT);
+ridgeSky.addColorStop(0, "#18264e");
+ridgeSky.addColorStop(.46, "#386c89");
+ridgeSky.addColorStop(1, "#b1d7df");
+const aurora = ctx.createLinearGradient(0, 35, 0, 230);
+aurora.addColorStop(0, "#b4ffe400");
+aurora.addColorStop(.62, "#88ffdd55");
+aurora.addColorStop(1, "#ceffe700");
 
-function drawMountains(cameraX, cameraY) {
-  ctx.fillStyle = sky;
+function drawMountains(cameraX, cameraY, ridge) {
+  ctx.fillStyle = ridge ? ridgeSky : sky;
   ctx.fillRect(0, 0, WIDTH, HEIGHT);
-  ctx.fillStyle = glow;
-  ctx.fillRect(0, 0, WIDTH, HEIGHT);
-  ellipse("#f7e2de", 752, 133, 44);
+  if (ridge) {
+    polygon(aurora, [[0, 38], [191, 117], [339, 126], [470, 106], [617, 58], [781, 61], [960, 27],
+      [960, 110], [797, 127], [642, 94], [491, 158], [312, 201], [140, 150], [0, 104]]);
+    ellipse("#d9f7ec", 752, 133, 35);
+  } else {
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+    ellipse("#f7e2de", 752, 133, 44);
+  }
 
   for (let index = 0; index < 31; index++) {
     const x = wrap(randomAt(index + 50) * WIDTH - cameraX * .022, WIDTH);
@@ -867,9 +1098,29 @@ function drawFlag(x, y, time) {
   polygon("#ffc3a8", [[x, y - 36], [x + 20, y - 32 + Math.sin(time * 3 + x) * 2], [x, y - 20]]);
 }
 
+function drawWormhole(left, right, y) {
+  const x = (left + right) / 2;
+  const radius = (right - left) * .45;
+  ellipse("#392953", x, y + 32, radius, 21);
+  ellipse("#a288d6", x, y + 32, radius * .92, 16);
+  ellipse("#291f43", x, y + 32, radius * .74, 12);
+  for (const offset of [-1, 1]) {
+    polygon("#bda4ee", [[x + offset * 37, y + 28], [x + offset * 43, y + 9],
+      [x + offset * 54, y + 28], [x + offset * 47, y + 36]]);
+  }
+  ctx.fillStyle = "#342744";
+  ctx.fillRect(left - 66, y - 42, 4, 43);
+  polygon("#603879", [[left - 106, y - 48], [left - 25, y - 48], [left - 15, y - 37],
+    [left - 25, y - 26], [left - 106, y - 26]]);
+  ctx.font = "800 11px system-ui";
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#fff1fd";
+  ctx.fillText("WORMHOLE", left - 63, y - 33);
+}
+
 function summitGate(time) {
-  const x = SUMMIT;
-  const y = ground.at(-1)[2];
+  const x = RIDGE.finish;
+  const y = RIDGE.ground.at(-1)[2];
   ellipse("#b1c9e3", x - 5, y + 2, 77, 9);
   line("#263c60", 13, [[x - 60, y], [x - 60, y - 83], [x + 52, y - 83], [x + 52, y]]);
   line("#8099ba", 4, [[x - 63, y - 1], [x - 63, y - 87], [x + 51, y - 87]]);
@@ -925,31 +1176,63 @@ function drawSpider(x, y, time, size = 1) {
   ctx.restore();
 }
 
+function drawGerm(x, y, time) {
+  const wobble = reducedMotion ? 0 : Math.sin(time * 8 + x * .06) * 2;
+  ellipse("#39244675", x, y + 1, 20, 4);
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.lineCap = "round";
+  for (let point = 0; point < 8; point++) {
+    const angle = point * Math.PI / 4;
+    const px = Math.cos(angle);
+    const py = Math.sin(angle);
+    const tipX = px * (17 + wobble);
+    const tipY = -15 + py * (13 + wobble);
+    line("#8fbc5f", 3, [[px * 10, -15 + py * 7], [tipX, tipY]]);
+    ellipse("#d5ef88", tipX, tipY, 2.7);
+  }
+  ellipse("#516d42", 0, -13, 15, 11);
+  ellipse("#a5d574", -1, -16, 13, 9);
+  ellipse("#ddf18a", -5, -20, 5, 2.3);
+  ellipse("#20383d", -4, -16, 2);
+  ellipse("#20383d", 5, -16, 2);
+  line("#456746", 2, [[-4, -11], [1, -12], [5, -11]]);
+  ctx.restore();
+}
+
 function drawAnimal(x, y, player, time, size = 1) {
   if (player.invulnerable && !reducedMotion && Math.floor(player.invulnerable * 15) % 2) return;
   ctx.save();
   ctx.translate(x, y);
   ctx.scale(size * player.direction, size * (player.crouch ? .7 : 1));
   const stride = player.grounded && Math.abs(player.vx) > 15 ? Math.sin(time * 15) * 6 : 0;
-  if (player.grounded) ellipse("#28365144", 0, 1, player.bear ? 27 : 22, 4);
-  if (player.bear) drawBear(stride);
+  if (player.grounded) ellipse("#28365144", 0, 1, player.form === "bear" ? 27 : 22, 4);
+  if (player.form === "bear") drawBear(stride);
+  else if (player.form === "eagle") drawEagle(player, time);
   else drawWolf(stride);
+  if (player.biteTime > 0) {
+    ctx.beginPath();
+    ctx.ellipse(30, -23, 27, 21, 0, -.84, .93);
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = "#fff2b8";
+    ctx.stroke();
+  }
   ctx.restore();
 }
 
 function drawWolf(stride) {
-  polygon("#405575", [[-15, -22], [-31, -25], [-42, -35], [-37, -22], [-27, -14], [-15, -13]]);
-  polygon("#abbfdb", [[-42, -35], [-37, -22], [-31, -18], [-32, -26]]);
-  line("#435774", 6, [[-13, -15], [-14 - stride, -7], [-14 + stride, -2]]);
-  line("#435774", 6, [[12, -16], [10 + stride, -8], [10 - stride, -2]]);
-  polygon("#687e9f", [[-25, -23], [-13, -29], [6, -28], [15, -23], [14, -12],
+  polygon("#d5e3f2", [[-15, -22], [-31, -25], [-42, -35], [-37, -22], [-27, -14], [-15, -13]]);
+  polygon("#ffffff", [[-42, -35], [-37, -22], [-31, -18], [-32, -26]]);
+  line("#9cb1ca", 6, [[-13, -15], [-14 - stride, -7], [-14 + stride, -2]]);
+  line("#9cb1ca", 6, [[12, -16], [10 + stride, -8], [10 - stride, -2]]);
+  polygon("#d2e2f0", [[-25, -23], [-13, -29], [6, -28], [15, -23], [14, -12],
     [5, -8], [-15, -10], [-24, -15]]);
-  polygon("#8fa4c5", [[-25, -23], [-13, -29], [6, -28], [15, -23], [4, -20], [-12, -22], [-21, -18]]);
-  line("#8fa4c5", 6, [[-19, -14], [-16 + stride, -8], [-18 - stride, -2]]);
-  line("#b6c9df", 5, [[9, -14], [13 - stride, -7], [13 + stride, -2]]);
-  polygon("#829aba", [[6, -26], [8, -36], [6, -48], [17, -41], [22, -51], [27, -39],
+  polygon("#ffffff", [[-25, -23], [-13, -29], [6, -28], [15, -23], [4, -20], [-12, -22], [-21, -18]]);
+  line("#eef6fd", 6, [[-19, -14], [-16 + stride, -8], [-18 - stride, -2]]);
+  line("#fffaff", 5, [[9, -14], [13 - stride, -7], [13 + stride, -2]]);
+  polygon("#f7fbff", [[6, -26], [8, -36], [6, -48], [17, -41], [22, -51], [27, -39],
     [29, -31], [42, -28], [39, -21], [30, -18], [18, -19], [11, -16]]);
-  polygon("#d4e3f1", [[13, -30], [20, -26], [30, -28], [42, -28], [39, -21], [30, -18], [18, -19], [11, -16]]);
+  polygon("#d8e7f3", [[13, -30], [20, -26], [30, -28], [42, -28], [39, -21], [30, -18], [18, -19], [11, -16]]);
   polygon("#d2a5b1", [[8, -44], [13, -40], [10, -37]]);
   polygon("#d2a5b1", [[22, -46], [24, -40], [20, -41]]);
   ellipse("#172943", 24, -32, 2.4);
@@ -974,6 +1257,24 @@ function drawBear(stride) {
   polygon("#ff9d9d", [[12, -34], [19, -31], [20, -26], [13, -25], [7, -27], [-2, -22], [0, -29]]);
 }
 
+function drawEagle(player, time) {
+  const wing = player.grounded ? 1 : (reducedMotion ? -9 : Math.sin(time * 12) * 11 - 6);
+  polygon("#b3c6dc", [[-9, -19], [-38, -21], [-36, -16], [-30, -12], [-13, -11]]);
+  polygon("#e8f3fb", [[-12, -23], [-4, -31 + wing], [-13, -44 + wing], [-21, -55 + wing],
+    [-25, -49 + wing], [-23, -39 + wing], [-22, -28 + wing]]);
+  ellipse("#e3edf7", -5, -20, 21, 10);
+  polygon("#ffffff", [[4, -18], [1, -35 + wing], [-8, -47 + wing], [-27, -60 + wing],
+    [-26, -50 + wing], [-34, -54 + wing], [-30, -43 + wing], [-38, -47 + wing], [-31, -36 + wing], [-17, -23]]);
+  polygon("#bdcfe3", [[-30, -43 + wing], [-38, -47 + wing], [-31, -36 + wing], [-17, -23], [-9, -21], [-19, -34 + wing]]);
+  ellipse("#ffffff", 17, -24, 13, 11);
+  polygon("#ffcb7d", [[26, -25], [37, -22], [34, -17], [32, -20], [25, -19]]);
+  ellipse("#19304b", 21, -26, 2.4);
+  if (player.grounded) {
+    line("#eab66c", 3, [[-2, -12], [1, -5], [9, -3]]);
+    line("#eab66c", 3, [[10, -12], [13, -5], [21, -3]]);
+  }
+}
+
 function drawSnow(time, cameraX) {
   const snowTime = reducedMotion ? 0 : time;
   for (let index = 0; index < 54; index++) {
@@ -995,36 +1296,212 @@ function drawMenu(time) {
   drawCrystal(846, 325, time, !reducedMotion);
   drawFlag(933, 449, time);
   drawSpider(839, 445, time, 1.32);
-  const wolf = { direction: 1, grounded: true, vx: 0 };
+  const wolf = { direction: 1, grounded: true, vx: 0, form: "wolf" };
   drawAnimal(684, 444, wolf, time, 2.17);
 }
 
-function drawLevel(time) {
-  const { cameraX, cameraY } = run;
+const caveShade = ctx.createLinearGradient(0, 70, 0, 475);
+caveShade.addColorStop(0, "#15132b");
+caveShade.addColorStop(.65, "#342b54");
+caveShade.addColorStop(1, "#51406f");
+const caveLight = ctx.createRadialGradient(485, 294, 20, 485, 294, 350);
+caveLight.addColorStop(0, "#a783dd46");
+caveLight.addColorStop(1, "#a783dd00");
+
+function drawCave(time) {
+  ctx.fillStyle = caveShade;
+  ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  ctx.fillStyle = caveLight;
+  ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  for (let index = 0; index < 14; index++) {
+    const x = index * 75 - 28;
+    const depth = 56 + randomAt(index + 11) * 119;
+    polygon("#221d3b", [[x - 62, 0], [x + 72, 0], [x + 55, 47], [x + 24, depth], [x - 4, 67]]);
+    polygon("#3c3159", [[x + 10, 45], [x + 37, 55], [x + 24, depth]]);
+  }
+  for (let index = 0; index < 9; index++) {
+    const x = index * 119 + 17;
+    const y = CAVE_FLOOR - randomAt(index + 78) * 72;
+    polygon("#30294d", [[x - 46, CAVE_FLOOR], [x - 22, y - 42], [x + 9, y], [x + 41, CAVE_FLOOR]]);
+    if (index % 2 === 0) drawCrystal(x + 12, y - 12, time, !reducedMotion);
+  }
+  terrain(0, WIDTH, CAVE_FLOOR);
+  for (const [left, right, top] of CAVE.shelves) terrain(left, right, top, true);
+  for (const x of BURROWS) {
+    ellipse("#74648e", x, CAVE_FLOOR + 2, 51, 9);
+    ellipse("#291d3d", x, CAVE_FLOOR + 2, 42, 6);
+  }
+  if (run.worm.phase === "dead") {
+    if (!run.worm.eaten) drawDeadWorm();
+    drawFlag(CAVE_EXIT, CAVE_FLOOR, time);
+    ctx.font = "800 16px system-ui";
+    ctx.fillStyle = "#fff0d8";
+    ctx.textAlign = "right";
+    ctx.fillText("Summit Ridge →", CAVE_EXIT - 9, CAVE_FLOOR - 23);
+  } else {
+    drawWorm();
+  }
+
+  ctx.fillStyle = "#181429df";
+  ctx.beginPath();
+  ctx.roundRect(260, 87, 440, 40, 9);
+  ctx.fill();
+  ctx.textAlign = "center";
+  ctx.font = "700 20px system-ui";
+  ctx.fillStyle = "#f9e9ff";
+  const { phase, squeezed, eaten } = run.worm;
+  let instruction = "Stomp or bite the giant worm";
+  if (phase === "grab") instruction = squeezed ? "The worm is squeezing you!" : "The worm grabbed you!";
+  if (phase === "dead") instruction = eaten ? "Head right to Summit Ridge" : "Bite the worm to become a white eagle";
+  ctx.fillText(instruction, WIDTH / 2, 113);
+}
+
+function drawWorm() {
+  const worm = run.worm;
+  const x = BURROWS[worm.burrow];
+  const top = wormTop(worm);
+  if (worm.phase === "rumble") {
+    const glowWidth = 28 + Math.sin(worm.age * 13) * 10;
+    ellipse("#eda68766", x, CAVE_FLOOR - 2, glowWidth, 6);
+    for (let index = 0; index < 5; index++) {
+      const age = wrap(worm.age + index * .12, .6);
+      ellipse("#dfad99", x + (index - 2) * (13 + age * 22), CAVE_FLOOR - 4 - Math.sin(age * 5) * 23, 3 - age);
+    }
+    return;
+  }
   ctx.save();
-  ctx.translate(-cameraX, -cameraY);
+  ctx.beginPath();
+  ctx.rect(x - 70, 0, 140, CAVE_FLOOR + 4);
+  ctx.clip();
+  for (let segment = 3; segment >= 0; segment--) {
+    const center = top + 56 + segment * 19;
+    const width = 40 + segment * 2;
+    ellipse("#78365f", x, center + 3, width + 2, 23);
+    ellipse("#a45373", x, center, width, 20);
+    ellipse("#d99099", x - 8, center - 4, width - 12, 10);
+  }
+  ellipse("#884163", x, top + 33, 43, 33);
+  ellipse("#ce7d8c", x - 2, top + 30, 38, 28);
+  ellipse("#f0a595", x - 9, top + 15, 24, 11);
+  polygon("#ffdc98", [[x - 15, top + 8], [x, top + 2], [x + 15, top + 8], [x, top + 15]]);
+  ellipse("#39233e", x, top + 46, worm.phase === "grab" ? 28 : 21, worm.phase === "grab" ? 21 : 12);
+  polygon("#fff1d3", [[x - 13, top + 40], [x - 8, top + 46], [x - 4, top + 38],
+    [x + 4, top + 38], [x + 8, top + 46], [x + 13, top + 40]]);
+  ellipse("#35243d", x - 20, top + 29, 5, 7);
+  ellipse("#35243d", x + 20, top + 29, 5, 7);
+  ellipse("#ffdfa3", x - 20, top + 27, 2.5);
+  ellipse("#ffdfa3", x + 20, top + 27, 2.5);
+  ctx.restore();
+}
+
+function drawDeadWorm() {
+  const x = DEAD_WORM_X;
+  const y = CAVE_FLOOR;
+  ellipse("#2b233c74", x + 19, y + 1, 113, 8);
+  for (let segment = 5; segment >= 0; segment--) {
+    const segmentX = x - 12 + segment * 23;
+    ellipse("#73405c", segmentX, y - 15, 29 - segment * 2, 15 - segment);
+    ellipse("#be7789", segmentX, y - 18, 25 - segment * 2, 11 - segment);
+    ellipse("#e5aa9c", segmentX - 5, y - 22, 12 - segment, 4);
+  }
+  ellipse("#8b4765", x - 43, y - 20, 35, 20);
+  ellipse("#d68f9b", x - 44, y - 24, 30, 16);
+  line("#5d3b54", 2.5, [[x - 55, y - 26], [x - 51, y - 23], [x - 47, y - 27]]);
+  line("#5d3b54", 2.5, [[x - 39, y - 24], [x - 35, y - 21], [x - 31, y - 25]]);
+}
+
+const insideShade = ctx.createLinearGradient(0, 0, 0, HEIGHT);
+insideShade.addColorStop(0, "#48243e");
+insideShade.addColorStop(.64, "#905263");
+insideShade.addColorStop(1, "#4b2741");
+const insideGlow = ctx.createRadialGradient(470, 244, 20, 470, 244, 420);
+insideGlow.addColorStop(0, "#edac9060");
+insideGlow.addColorStop(1, "#edac9000");
+
+function drawInsideBackground(time) {
+  ctx.fillStyle = insideShade;
+  ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  ctx.fillStyle = insideGlow;
+  ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  for (let index = 0; index < 10; index++) {
+    const x = wrap(index * 114 - run.cameraX * .36, 1140) - 68;
+    const bend = 56 + randomAt(index + 18) * 53;
+    ctx.beginPath();
+    ctx.moveTo(x - 47, 0);
+    ctx.bezierCurveTo(x + bend, 136, x + bend + 18, 294, x - 18, HEIGHT);
+    ctx.strokeStyle = index % 2 ? "#58284060" : "#e9a09042";
+    ctx.lineWidth = index % 2 ? 29 : 17;
+    ctx.stroke();
+    if (!reducedMotion) {
+      ellipse("#ffcdaf44", x + 30, 212 + Math.sin(time * 1.8 + index) * 22, 3);
+    }
+  }
+}
+
+function drawInsideTerrain() {
+  for (const [left, right, y] of run.platforms) {
+    const depth = left === 0 ? 115 : 31;
+    const x1 = Math.max(left, run.cameraX - 20);
+    const x2 = Math.min(right, run.cameraX + WIDTH + 20);
+    if (x2 <= x1) continue;
+    polygon("#602e4c", [[x1, y + 4], [x2, y + 4], [x2 - 8, y + depth], [x1 + 9, y + depth]]);
+    polygon("#ad657c", [[x1, y + 1], [x2, y + 1], [x2 - 11, y + 16], [x1 + 11, y + 13]]);
+    line("#e19c9a", 4, [[x1 + 3, y + 2], [x2 - 3, y + 2]]);
+    for (let x = left + 16 + Math.max(0, Math.ceil((x1 - left - 16) / 36)) * 36; x < x2 - 8; x += 36) {
+      ellipse("#d8888f", x, y + 8, 8, 2.7);
+    }
+  }
+}
+
+function drawTrail(time) {
+  const { stage, cameraX } = run;
+  const { ground, shelves, holes } = stage;
   ground.forEach(([left, right, top], index) => {
     if (right < cameraX - 140 || left > cameraX + WIDTH + 140) return;
     pine(left + 74, top + 7, .6 + randomAt(index + 36) * .58, "#405576", "#a2bdd8");
     if (index % 2 === 0) pine(right - 110, top + 4, 1.03, "#41597d", "#b1c9e3");
     terrain(left, right, top);
-    if (index < ground.length - 1) drawFlag(right - 14, top, time);
+    if (index < ground.length - 1 && !holes.some(([edge]) => edge === right)) drawFlag(right - 14, top, time);
   });
   for (const [left, right, top] of shelves) {
     if (right >= cameraX && left <= cameraX + WIDTH) terrain(left, right, top, true);
   }
-  if (cameraX + WIDTH > SUMMIT - 80) summitGate(time);
+  for (const [left, right, top] of holes) {
+    if (right >= cameraX && left - 110 <= cameraX + WIDTH) drawWormhole(left, right, top);
+  }
+  if (stage === RIDGE && cameraX + WIDTH > stage.finish - 80) summitGate(time);
+}
+
+function drawLevel(time) {
+  const { stage, cameraX, cameraY } = run;
+  ctx.save();
+  ctx.translate(-cameraX, -cameraY);
+  if (stage === CAVE) drawCave(time);
+  else if (stage === INSIDE) drawInsideTerrain();
+  else drawTrail(time);
   for (const item of run.pickups) {
     if (item.collected || item.x < cameraX - 22 || item.x > cameraX + WIDTH + 22) continue;
     if (item.kind === "crystal") drawCrystal(item.x, item.y, time, !reducedMotion);
     else drawMushroom(item.x, item.y);
   }
-  for (const enemy of run.spiders) {
+  for (const enemy of run.enemies) {
     if (enemy.alive && enemy.x > cameraX - 24 && enemy.x < cameraX + WIDTH + 24) {
-      drawSpider(enemy.x, enemy.y, time);
+      if (enemy.germ) drawGerm(enemy.x, enemy.y, time);
+      else drawSpider(enemy.x, enemy.y, time);
     }
   }
-  drawAnimal(run.player.x, run.player.y, run.player, time);
+  const player = run.player;
+  if (run.worm?.phase === "grab") {
+    const fraction = run.worm.age / WORM_PHASES.grab;
+    const size = 1 - Math.max(0, fraction - .35) * 1.45;
+    drawAnimal(player.x - fraction * 13, player.y, { ...player, invulnerable: 0 }, time, size);
+    if (run.worm.squeezed && fraction < .5) {
+      line("#a45373", 10, [[player.x - 28, player.y - 7], [player.x - 13, player.y], [player.x + 15, player.y - 3]]);
+      line("#d99099", 4, [[player.x - 27, player.y - 9], [player.x - 14, player.y - 3], [player.x + 14, player.y - 6]]);
+    }
+  } else {
+    drawAnimal(player.x, player.y, player, time);
+  }
   for (const effect of run.effects) {
     ctx.globalAlpha = Math.min(1, effect.life * 4);
     ctx.fillStyle = effect.color;
@@ -1039,10 +1516,12 @@ function drawLevel(time) {
 function render(time) {
   const menuVisible = mode === "menu";
   const sceneTime = mode === "results" ? run.elapsed : time;
-  drawMountains(menuVisible ? 0 : run.cameraX, menuVisible ? 0 : run.cameraY);
+  const outside = run.stage === PASS || run.stage === RIDGE;
+  if (outside) drawMountains(run.cameraX, run.cameraY, run.stage === RIDGE);
+  else if (run.stage === INSIDE) drawInsideBackground(sceneTime);
   if (menuVisible) drawMenu(sceneTime);
   else drawLevel(sceneTime);
-  drawSnow(sceneTime, menuVisible ? 0 : run.cameraX);
+  if (outside) drawSnow(sceneTime, run.cameraX);
 }
 
 updateHud();
