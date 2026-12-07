@@ -334,6 +334,8 @@ const LEVEL_END = 10600;
 const START = 125;
 const HEARTS = 5;
 const DIAMONDS_PER_HEART = 5;
+const FIRST_RUSH_SECONDS = 5;
+const FINAL_RUSH_SECONDS = 10;
 const GRAVITY = 1180;
 const CAVE_FLOOR = 452;
 const INSIDE_FLOOR = 447;
@@ -345,7 +347,7 @@ const NEXT_WORM_PHASE = { rumble: "rise", rise: "exposed", exposed: "retreat", s
 const CAPTURE_PHASES = ["coil", "squeeze", "swallow"];
 const STORAGE_KEY = "frostpaw-pass-leaderboard";
 const controls = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space", "KeyX"]);
-const FORM_NAMES = { wolf: "White wolf", bear: "Polar bear", eagle: "White eagle", mouse: "Snow mouse", fish: "Lake fish" };
+const FORM_NAMES = { wolf: "White wolf", bear: "Polar bear", eagle: "White eagle", mouse: "Snow mouse", fish: "Lake fish", dolphin: "Dolphin" };
 
 // Ground ledges are ordered along the route. Each pair of ledges has a jumpable gap.
 const mountainGround = [
@@ -386,7 +388,8 @@ const NEST = {
 const EAGLET_HEALTH = 5;
 const MOTHER_EAGLE_HEALTH = 10;
 const LAKE_SURFACE = 244;
-const LAKE = { name: "Penguin Lake", goal: "Swim with the penguins", right: WIDTH,
+const LAKE_EXIT = 890;
+const LAKE = { name: "Penguin Lake", right: WIDTH,
   ground: [[0, WIDTH, 494]], shelves: [] };
 const INSIDE = {
   name: "Inside the worm", right: 1695,
@@ -446,7 +449,7 @@ function createStage(stage, player, escaped = false) {
   const pickups = [];
   const worm = stage === CAVE ? { phase: escaped ? "dead" : "rumble", age: 0, burrow: 0, reach: 0, attacked: false, eaten: false } : null;
   const scene = {
-    stage, worm, snowman: null, enemies, pickups, effects: [], platforms: [...ground, ...shelves],
+    stage, worm, snowman: null, lake: null, enemies, pickups, effects: [], platforms: [...ground, ...shelves],
     cameraX: 0, cameraY: 0, germsLeft: 0, clearTime: 0,
   };
 
@@ -480,6 +483,7 @@ function createStage(stage, player, escaped = false) {
         depth: LAKE_SURFACE + 43 + index % 2 * 80, direction: -1,
         health: 2, hitCooldown: 0, alive: true });
     }
+    scene.lake = { penguinsLeft: enemies.length, rushUntil: 0, phase: "before" };
     return scene;
   }
   if (stage === INSIDE) {
@@ -612,8 +616,18 @@ function updateHud() {
     tip = run.enemies.every((enemy) => !enemy.alive) ? "Bite the defeated mother eagle to become a fish." :
       "Dodge the mother eagle's dives. Defeat all four eagles to unlock the lake.";
   } else if (stage === LAKE) {
-    progress = 100;
-    tip = "Swim with the arrow keys and press X to bite underwater.";
+    const { phase, penguinsLeft, rushUntil } = run.lake;
+    progress = Math.round((1 - penguinsLeft / run.enemies.length) * 100);
+    if (rushUntil) {
+      goal = "Diamonds · " + Math.max(0, Math.ceil(rushUntil - run.elapsed - 1e-8)) + "s";
+      tip = phase === "before" ? "Collect diamonds before the penguins attack." : "Swim through diamonds before they disappear.";
+    } else if (phase === "exit") {
+      goal = "Summit exit";
+      tip = "Swim right to return to Summit Ridge.";
+    } else {
+      goal = penguinsLeft === 1 ? "1 penguin left" : penguinsLeft + " penguins left";
+      tip = "Swim with the arrow keys. Each penguin takes two bites.";
+    }
   } else {
     progress = Math.round(clamp((player.x - START) / (stage.finish - START), 0, 1) * 100);
   }
@@ -727,8 +741,17 @@ function changeStage(stage, message) {
   Object.assign(run, createStage(stage, run.player, stage === CAVE && run.stage === INSIDE));
   jumpBuffer = 0;
   biteBuffer = 0;
+  if (stage === LAKE) startLakeRush(FIRST_RUSH_SECONDS);
   updateHud();
   announce(message);
+}
+
+function returnToSummitRidge(message) {
+  changeStage(RIDGE, message);
+  const [left, , top] = RIDGE.ground.at(-1);
+  Object.assign(run.player, { x: left + 35, y: top });
+  run.cameraX = RIDGE.right - WIDTH;
+  updateHud();
 }
 
 function bitePlayer(distance, source) {
@@ -895,18 +918,61 @@ function stepSnowman(dt, previousY, halfWidth) {
   return false;
 }
 
-function stepLake(dt, direction) {
+function startLakeRush(duration) {
+  run.lake.rushUntil = run.elapsed + duration;
+  for (let x = 64; x < WIDTH - 60; x += 66) {
+    for (let row = 0; row < 4; row++) {
+      run.pickups.push({ kind: "diamond", x: x + row % 2 * 21, y: 285 + row * 52 + Math.sin(x * .05 + row) * 12 });
+    }
+  }
+  addEffect(run.player.x, run.player.y - 33, "Diamond rush!", "#d4ffff");
+}
+
+function scoreDiamond(item, points) {
   const { player } = run;
+  run.score += points;
+  player.diamonds++;
+  if (player.diamonds === DIAMONDS_PER_HEART) {
+    player.diamonds = 0;
+    player.hearts++;
+    addEffect(item.x, item.y, "+" + points + " · +1 heart", "#a3ffe4");
+    announce("Five diamonds earned an extra heart. " + player.hearts + " hearts remaining.");
+  } else {
+    addEffect(item.x, item.y, "+" + points + " · " + player.diamonds + "/" + DIAMONDS_PER_HEART, "#a3ffe4");
+  }
+}
+
+function stepLake(dt, direction) {
+  const { player, lake } = run;
   const vertical = Number(isDown("ArrowDown")) - Number(isDown("ArrowUp") || isDown("Space"));
   if (direction) player.direction = direction;
   const steering = player.invulnerable > .9 ? 450 : 1000;
-  player.vx = approach(player.vx, direction * 245, steering * dt);
-  player.vy = approach(player.vy, vertical * 185, steering * dt);
+  const dolphin = player.form === "dolphin";
+  player.vx = approach(player.vx, direction * (dolphin ? 325 : 245), steering * dt);
+  player.vy = approach(player.vy, vertical * (dolphin ? 235 : 185), steering * dt);
   player.x = clamp(player.x + player.vx * dt, 30, WIDTH - 30);
   player.y = clamp(player.y + player.vy * dt, LAKE_SURFACE + 32, 479);
 
+  if (lake.rushUntil && run.elapsed >= lake.rushUntil - 1e-8) {
+    run.pickups.length = 0;
+    lake.rushUntil = 0;
+    lake.phase = lake.phase === "before" ? "fight" : "exit";
+    announce(lake.phase === "fight" ? "Diamond rush finished. Bite the penguins." : "Diamond rush finished. Swim right to return to the summit.");
+  }
+  if (lake.rushUntil) {
+    for (const item of run.pickups) {
+      if (item.collected || Math.abs(item.x - player.x) > 24 || Math.abs(item.y - (player.y - 13)) > 19) continue;
+      item.collected = true;
+      scoreDiamond(item, 100);
+    }
+  }
+  if (lake.phase === "exit" && player.x >= LAKE_EXIT) {
+    returnToSummitRidge("You returned to Summit Ridge as a dolphin. Head right to finish.");
+    return;
+  }
+
   for (const penguin of run.enemies) {
-    if (!penguin.alive) continue;
+    if (!penguin.alive || lake.phase !== "fight") continue;
     penguin.hitCooldown = Math.max(0, penguin.hitCooldown - dt);
     const nearby = Math.hypot(player.x - penguin.x, player.y - penguin.y) < 195;
     const patrolX = penguin.homeX + Math.sin(run.elapsed * 1.4 + penguin.homeX) * 54;
@@ -924,8 +990,15 @@ function stepLake(dt, direction) {
       player.biteTime = 0;
       if (!penguin.health) {
         penguin.alive = false;
+        lake.penguinsLeft--;
         run.score += 150;
         addEffect(penguin.x, penguin.y - 30, "+150", "#b9f7eb");
+        if (lake.penguinsLeft === 0) {
+          lake.phase = "after";
+          player.form = "dolphin";
+          startLakeRush(FINAL_RUSH_SECONDS);
+          announce("Dolphin! Collect diamonds for ten seconds.");
+        }
       } else {
         addEffect(penguin.x, penguin.y - 30, "1 hit left", "#b9f7eb");
       }
@@ -941,6 +1014,7 @@ function stepLake(dt, direction) {
 function step(dt) {
   const { player, stage } = run;
   const eagle = player.form === "eagle";
+  const dolphin = player.form === "dolphin";
   const halfWidth = player.form === "bear" ? 22 : player.form === "mouse" ? 12 : 16;
   const previousY = player.y;
   const direction = Number(isDown("ArrowRight")) - Number(isDown("ArrowLeft"));
@@ -978,7 +1052,7 @@ function step(dt) {
     player.crouch = false;
     jumpBuffer = 0;
   } else if (jumpBuffer > 0 && player.coyote > 0) {
-    player.vy = player.form === "bear" ? -565 : -530;
+    player.vy = dolphin ? -595 : player.form === "bear" ? -565 : -530;
     player.grounded = false;
     player.crouch = false;
     player.coyote = 0;
@@ -986,7 +1060,7 @@ function step(dt) {
   }
 
   if (direction) player.direction = direction;
-  const speed = player.crouch ? 99 : player.form === "mouse" ? 320 : eagle ? 292 : 252;
+  const speed = player.crouch ? 99 : player.form === "mouse" ? 320 : dolphin ? 312 : eagle ? 292 : 252;
   const acceleration = player.invulnerable > .77 ? 450 : 1600;
   player.vx = approach(player.vx, direction * speed, acceleration * dt);
   if (!eagle || !isDown("Space")) player.vy += GRAVITY * dt;
@@ -1091,7 +1165,7 @@ function step(dt) {
     const mother = run.enemies.find((enemy) => enemy.mother);
     if (biteReaches(mother.x, mother.y - 30, mother.y, 36)) {
       player.form = "fish";
-      changeStage(LAKE, "You ate the mother eagle and became a fish in Penguin Lake. Use the arrow keys to swim.");
+      changeStage(LAKE, "You became a fish in Penguin Lake. Use the arrow keys to collect diamonds for five seconds.");
       return;
     }
   }
@@ -1113,22 +1187,15 @@ function step(dt) {
     if (item.collected || Math.abs(player.x - item.x) > halfWidth + 12 ||
       item.y < player.y - bodyHeight(player) - 12 || item.y > player.y + 12) continue;
     item.collected = true;
-    if (item.kind === "mushroom" && !eagle && player.form !== "mouse") {
+    if (item.kind === "mushroom" && (player.form === "wolf" || player.form === "bear")) {
       player.form = "bear";
       addEffect(item.x, item.y - 10, "Polar bear!", "#eefcff");
       announce("Polar bear power-up. Your next bite costs no heart.");
+    } else if (item.kind === "crystal") {
+      scoreDiamond(item, 50);
     } else {
       run.score += 50;
-      if (item.kind === "crystal") player.diamonds++;
-      if (item.kind === "crystal" && player.diamonds === DIAMONDS_PER_HEART) {
-        player.diamonds = 0;
-        player.hearts++;
-        addEffect(item.x, item.y, "+50 · +1 heart", "#a3ffe4");
-        announce("Five diamonds earned an extra heart. " + player.hearts + " hearts remaining.");
-      } else {
-        const label = item.kind === "crystal" ? "+50 · " + player.diamonds + "/5" : "+50";
-        addEffect(item.x, item.y, label, "#a3ffe4");
-      }
+      addEffect(item.x, item.y, "+50", "#a3ffe4");
     }
   }
 
@@ -1142,11 +1209,7 @@ function step(dt) {
   }
   if (stage === RIDGE && player.x >= stage.finish && player.y <= stage.ground.at(-1)[2] + 2) finishRun("summit");
   if (stage === NEST && player.x >= stage.finish && player.y <= NEST.ground.at(-1)[2] + 2) {
-    changeStage(RIDGE, "You escaped the nest! The summit is just ahead.");
-    const [left, , top] = RIDGE.ground.at(-1);
-    Object.assign(player, { x: left + 35, y: top });
-    run.cameraX = RIDGE.right - WIDTH;
-    updateHud();
+    returnToSummitRidge("You escaped the nest! The summit is just ahead.");
   }
 }
 
@@ -1401,6 +1464,20 @@ function drawCrystal(x, y, time, animate = true) {
   polygon("#edfff5", [[x, y - 12], [x - 1, y - 1], [x - 8, y - 3]]);
 }
 
+function drawDiamond(x, y, time) {
+  const shine = reducedMotion ? .75 : .55 + Math.sin(time * 5 + x * .09) * .25;
+  ellipse("#82d8ff3d", x, y, 18);
+  polygon("#2f6194", [[x - 15, y - 5], [x - 8, y - 12], [x + 8, y - 12], [x + 15, y - 5], [x, y + 14]]);
+  polygon("#bdf5ff", [[x - 12, y - 5], [x - 6, y - 10], [x + 6, y - 10], [x + 12, y - 5], [x, y + 11]]);
+  polygon("#54c4f3", [[x + 5, y - 5], [x + 12, y - 5], [x, y + 11]]);
+  polygon("#f1fdff", [[x - 6, y - 10], [x + 6, y - 10], [x + 4, y - 5], [x - 4, y - 5]]);
+  polygon("#ffffff", [[x - 5, y - 5], [x + 5, y - 5], [x, y + 11]]);
+  ctx.globalAlpha = shine;
+  line("#ffffff", 1.6, [[x + 9, y - 12], [x + 19, y - 12]]);
+  line("#ffffff", 1.6, [[x + 14, y - 17], [x + 14, y - 7]]);
+  ctx.globalAlpha = 1;
+}
+
 function drawMushroom(x, y) {
   ellipse("#ffb1c629", x, y, 20);
   polygon("#f7e8ed", [[x - 5, y + 1], [x + 6, y + 1], [x + 7, y + 12], [x - 6, y + 12]]);
@@ -1469,6 +1546,7 @@ function drawAnimal(x, y, player, time, size = 1) {
   else if (player.form === "eagle") drawEagle(player, time);
   else if (player.form === "mouse") drawMouse(stride);
   else if (player.form === "fish") drawFish(time);
+  else if (player.form === "dolphin") drawDolphin(player, time);
   else drawWolf(stride);
   if (player.biteTime > 0) {
     ctx.beginPath();
@@ -1488,6 +1566,32 @@ function drawFish(time) {
   ellipse("#ffc97c", 3, -14, 13, 6);
   polygon("#d56e46", [[-8, -13], [3, -11], [-6, -6]]);
   ellipse("#1d3444", 10, -15, 2.5);
+}
+
+function drawDolphin(player, time) {
+  const flick = reducedMotion ? 0 : Math.sin(time * 11) * (player.grounded ? 2 : 5);
+  ctx.save();
+  ctx.translate(0, -17);
+  if (!player.grounded) ctx.rotate(clamp(player.vy / 1350, -.33, .33));
+  polygon("#4284b0", [[-22, -3], [-37, -8 + flick], [-45, -14 + flick],
+    [-43, -5 + flick], [-49, 1 + flick], [-37, 3 + flick], [-31, 7 + flick], [-26, 2]]);
+  ctx.beginPath();
+  ctx.moveTo(-33, -3);
+  ctx.bezierCurveTo(-18, -8, -14, -17, 1, -16);
+  ctx.bezierCurveTo(18, -16, 25, -11, 27, -6);
+  ctx.lineTo(41, -4);
+  ctx.bezierCurveTo(44, 0, 35, 3, 24, 2);
+  ctx.bezierCurveTo(17, 11, 0, 13, -17, 8);
+  ctx.closePath();
+  ctx.fillStyle = "#4999c2";
+  ctx.fill();
+  polygon("#5caed0", [[-14, -11], [-13, -20], [-6, -28], [-5, -17], [0, -13]]);
+  polygon("#96dff0", [[-29, -3], [-15, -11], [0, -15], [14, -12], [17, -7], [4, -7], [-10, -4]]);
+  polygon("#def3f9", [[-24, 4], [-1, 6], [16, 3], [25, 0], [37, -1], [29, 3], [23, 3], [15, 8],
+    [0, 10], [-15, 7]]);
+  polygon("#397da8", [[8, 3], [1, 13], [-9, 15], [-5, 9], [-3, 3]]);
+  ellipse("#183b58", 19, -6, 2.4);
+  ctx.restore();
 }
 
 function drawMouse(stride) {
@@ -1604,6 +1708,14 @@ function drawLake(time) {
     ellipse("#72c6cf66", x + 13, 295 + randomAt(index + 141) * 185, 3);
   }
   ellipse("#1a596d", WIDTH * .5, 530, WIDTH * .6, 39);
+  if (run.lake.phase === "exit") {
+    polygon("#86ebee42", [[LAKE_EXIT, LAKE_SURFACE], [WIDTH, LAKE_SURFACE], [WIDTH, HEIGHT], [LAKE_EXIT, HEIGHT]]);
+    line("#a9f7ff", 3, [[LAKE_EXIT, LAKE_SURFACE], [LAKE_EXIT, HEIGHT]]);
+    ctx.fillStyle = "#e4fcff";
+    ctx.font = "800 14px system-ui";
+    ctx.textAlign = "right";
+    ctx.fillText("Summit Ridge →", WIDTH - 14, LAKE_SURFACE - 12);
+  }
   for (const penguin of run.enemies) {
     if (!penguin.alive) continue;
     ctx.save();
@@ -1913,6 +2025,7 @@ function drawLevel(time) {
   for (const item of run.pickups) {
     if (item.collected || item.x < cameraX - 22 || item.x > cameraX + WIDTH + 22) continue;
     if (item.kind === "crystal") drawCrystal(item.x, item.y, time, !reducedMotion);
+    else if (item.kind === "diamond") drawDiamond(item.x, item.y, time);
     else drawMushroom(item.x, item.y);
   }
   for (const enemy of run.enemies) {
