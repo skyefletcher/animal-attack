@@ -389,7 +389,13 @@ const EAGLET_HEALTH = 5;
 const MOTHER_EAGLE_HEALTH = 10;
 const LAKE_SURFACE = 244;
 const LAKE_EXIT = 890;
+const PENGUIN_STARTS = [290, 465, 650, 830];
+const OCTOPUS_HEALTH = 3;
+const SHARK_HEALTH = 10;
+const SHARK_REACH = 43;
 const LAKE = { name: "Penguin Lake", right: WIDTH,
+  ground: [[0, WIDTH, 494]], shelves: [] };
+const OCTOPUS_INSIDE = { name: "Inside the octopus", right: WIDTH,
   ground: [[0, WIDTH, 494]], shelves: [] };
 const INSIDE = {
   name: "Inside the worm", right: 1695,
@@ -420,6 +426,7 @@ const formLabel = document.querySelector("#form");
 const stageName = document.querySelector("#stage-name");
 const stageGoal = document.querySelector("#stage-goal");
 const tipText = document.querySelector("#tip-text");
+const touchDive = document.querySelector("#touch-dive");
 const mushroomIcon = document.querySelector(".mushroom-icon");
 const route = document.querySelector("#route");
 const scoreLabel = document.querySelector("#score");
@@ -449,7 +456,7 @@ function createStage(stage, player, escaped = false) {
   const pickups = [];
   const worm = stage === CAVE ? { phase: escaped ? "dead" : "rumble", age: 0, burrow: 0, reach: 0, attacked: false, eaten: false } : null;
   const scene = {
-    stage, worm, snowman: null, lake: null, enemies, pickups, effects: [], platforms: [...ground, ...shelves],
+    stage, worm, snowman: null, lake: null, shark: null, enemies, pickups, effects: [], platforms: [...ground, ...shelves],
     cameraX: 0, cameraY: 0, germsLeft: 0, clearTime: 0,
   };
 
@@ -478,12 +485,24 @@ function createStage(stage, player, escaped = false) {
   }
   if (stage === LAKE) {
     Object.assign(player, { y: LAKE_SURFACE + 70, grounded: false });
-    for (const [index, x] of [290, 465, 650, 830].entries()) {
+    scene.lake = {
+      penguinsLeft: escaped ? 0 : PENGUIN_STARTS.length, rushUntil: 0,
+      phase: escaped ? "exit" : "before", octopus: null,
+    };
+    if (escaped) {
+      player.x = 690;
+      return scene;
+    }
+    for (const [index, x] of PENGUIN_STARTS.entries()) {
       enemies.push({ x, y: LAKE_SURFACE + 43 + index % 2 * 80, homeX: x,
         depth: LAKE_SURFACE + 43 + index % 2 * 80, direction: -1,
         health: 2, hitCooldown: 0, alive: true });
     }
-    scene.lake = { penguinsLeft: enemies.length, rushUntil: 0, phase: "before" };
+    return scene;
+  }
+  if (stage === OCTOPUS_INSIDE) {
+    Object.assign(player, { y: 330, grounded: false });
+    scene.shark = { x: 720, y: 275, direction: -1, health: SHARK_HEALTH, cooldown: 0, cycle: 0, defeatedFor: 0 };
     return scene;
   }
   if (stage === INSIDE) {
@@ -579,7 +598,7 @@ function clearInput() {
 
 function updateHud() {
   const { player, stage, worm } = run;
-  document.querySelector("#touch-dive").hidden = stage !== LAKE;
+  touchDive.hidden = stage !== LAKE && stage !== OCTOPUS_INSIDE;
   const form = FORM_NAMES[player.form];
   const heartSlots = Math.max(HEARTS, player.hearts);
   const health = player.hearts + " of " + heartSlots + " hearts";
@@ -616,18 +635,29 @@ function updateHud() {
     tip = run.enemies.every((enemy) => !enemy.alive) ? "Bite the defeated mother eagle to become a fish." :
       "Dodge the mother eagle's dives. Defeat all four eagles to unlock the lake.";
   } else if (stage === LAKE) {
-    const { phase, penguinsLeft, rushUntil } = run.lake;
-    progress = Math.round((1 - penguinsLeft / run.enemies.length) * 100);
+    const { phase, penguinsLeft, rushUntil, octopus } = run.lake;
+    progress = Math.round((1 - penguinsLeft / PENGUIN_STARTS.length) * 100);
     if (rushUntil) {
       goal = "Diamonds · " + Math.max(0, Math.ceil(rushUntil - run.elapsed - 1e-8)) + "s";
       tip = phase === "before" ? "Collect diamonds before the penguins attack." : "Swim through diamonds before they disappear.";
     } else if (phase === "exit") {
       goal = "Summit exit";
       tip = "Swim right to return to Summit Ridge.";
+    } else if (octopus) {
+      progress = Math.round((1 - octopus.health / OCTOPUS_HEALTH) * 100);
+      goal = "Giant octopus";
+      if (octopus.phase === "fight") tip = "Swim close and bite the octopus. Watch its tentacles.";
+      else if (octopus.phase === "wrap") tip = "The octopus wrapped its tentacles around you!";
+      else tip = "The octopus is swallowing you!";
     } else {
       goal = penguinsLeft === 1 ? "1 penguin left" : penguinsLeft + " penguins left";
       tip = "Swim with the arrow keys. Each penguin takes two bites.";
     }
+  } else if (stage === OCTOPUS_INSIDE) {
+    const { health } = run.shark;
+    progress = (SHARK_HEALTH - health) * 100 / SHARK_HEALTH;
+    goal = health ? "Shark · " + health + (health === 1 ? " life left" : " lives left") : "Shark defeated";
+    tip = health ? "Bite the shark with X. Swim away when it charges." : "Swim out as the octopus lets go.";
   } else {
     progress = Math.round(clamp((player.x - START) / (stage.finish - START), 0, 1) * 100);
   }
@@ -680,6 +710,8 @@ function finishRun(outcome) {
   if (outcome === "eaglets") detail = "An eaglet took your last heart.";
   if (outcome === "mother eagle") detail = "The mother eagle took your last heart.";
   if (outcome === "penguins") detail = "A penguin took your last heart.";
+  if (outcome === "octopus") detail = "The octopus took your last heart.";
+  if (outcome === "shark") detail = "The shark took your last heart.";
   if (win) {
     const finishBonus = 500 + Math.max(0, 180 - Math.ceil(run.elapsed)) * 5;
     run.score += finishBonus;
@@ -738,10 +770,11 @@ function biteReaches(x, top, bottom, radius) {
 }
 
 function changeStage(stage, message) {
-  Object.assign(run, createStage(stage, run.player, stage === CAVE && run.stage === INSIDE));
+  const escaped = (stage === CAVE && run.stage === INSIDE) || (stage === LAKE && run.stage === OCTOPUS_INSIDE);
+  Object.assign(run, createStage(stage, run.player, escaped));
   jumpBuffer = 0;
   biteBuffer = 0;
-  if (stage === LAKE) startLakeRush(FIRST_RUSH_SECONDS);
+  if (stage === LAKE && !escaped) startLakeRush(FIRST_RUSH_SECONDS);
   updateHud();
   announce(message);
 }
@@ -942,8 +975,8 @@ function scoreDiamond(item, points) {
   }
 }
 
-function stepLake(dt, direction) {
-  const { player, lake } = run;
+function swimPlayer(dt, direction, top, bottom) {
+  const { player } = run;
   const vertical = Number(isDown("ArrowDown")) - Number(isDown("ArrowUp") || isDown("Space"));
   if (direction) player.direction = direction;
   const steering = player.invulnerable > .9 ? 450 : 1000;
@@ -951,13 +984,26 @@ function stepLake(dt, direction) {
   player.vx = approach(player.vx, direction * (dolphin ? 325 : 245), steering * dt);
   player.vy = approach(player.vy, vertical * (dolphin ? 235 : 185), steering * dt);
   player.x = clamp(player.x + player.vx * dt, 30, WIDTH - 30);
-  player.y = clamp(player.y + player.vy * dt, LAKE_SURFACE + 32, 479);
+  player.y = clamp(player.y + player.vy * dt, top, bottom);
+}
 
+function stepLake(dt, direction) {
+  const { player, lake } = run;
+  if (!lake.octopus || lake.octopus.phase === "fight") swimPlayer(dt, direction, LAKE_SURFACE + 32, 479);
   if (lake.rushUntil && run.elapsed >= lake.rushUntil - 1e-8) {
     run.pickups.length = 0;
     lake.rushUntil = 0;
-    lake.phase = lake.phase === "before" ? "fight" : "exit";
-    announce(lake.phase === "fight" ? "Diamond rush finished. Bite the penguins." : "Diamond rush finished. Swim right to return to the summit.");
+    if (lake.phase === "before") {
+      lake.phase = "fight";
+      announce("Diamond rush finished. Bite the penguins.");
+    } else {
+      lake.phase = "octopus";
+      lake.octopus = {
+        x: player.x < WIDTH / 2 ? 765 : 195, y: 392,
+        phase: "fight", age: 0, health: OCTOPUS_HEALTH, cooldown: 0,
+      };
+      announce("A giant octopus is coming. Swim close and bite its tentacles.");
+    }
   }
   if (lake.rushUntil) {
     for (const item of run.pickups) {
@@ -968,6 +1014,11 @@ function stepLake(dt, direction) {
   }
   if (lake.phase === "exit" && player.x >= LAKE_EXIT) {
     returnToSummitRidge("You returned to Summit Ridge as a dolphin. Head right to finish.");
+    return;
+  }
+  if (lake.octopus) {
+    stepOctopus(dt);
+    if (run.stage === LAKE && mode === "playing") updateEffects(dt);
     return;
   }
 
@@ -1007,8 +1058,110 @@ function stepLake(dt, direction) {
       return;
     }
   }
-  for (const effect of run.effects) effect.life -= dt;
-  run.effects = run.effects.filter((effect) => effect.life > 0);
+  updateEffects(dt);
+}
+
+function stepOctopus(dt) {
+  const { player, lake: { octopus } } = run;
+  if (octopus.phase !== "fight") {
+    octopus.age += dt;
+    player.x = approach(player.x, octopus.x, 430 * dt);
+    const pull = octopus.phase === "wrap" ? -3 : -42;
+    player.y = approach(player.y, octopus.y + pull, 205 * dt);
+    if (octopus.phase === "wrap" && octopus.age >= .8) {
+      octopus.phase = "swallow";
+      octopus.age = 0;
+      announce("The octopus is swallowing you!");
+    } else if (octopus.phase === "swallow" && octopus.age >= .7) {
+      changeStage(OCTOPUS_INSIDE, "Inside the octopus. The shark has ten lives. Bite it to escape.");
+    }
+    return;
+  }
+
+  octopus.cooldown = Math.max(0, octopus.cooldown - dt);
+  octopus.x = approach(octopus.x, clamp(player.x, 140, 820), 83 * dt);
+  octopus.y = approach(octopus.y, clamp(player.y, 339, 455), 62 * dt);
+  const distance = player.x - octopus.x;
+  const closeVertically = Math.abs(player.y - octopus.y) < 48;
+  if (!octopus.cooldown && closeVertically && biteReaches(octopus.x, octopus.y - 82, octopus.y + 19, 46)) {
+    player.biteTime = 0;
+    octopus.health--;
+    if (octopus.health > 0) {
+      octopus.cooldown = .42;
+      octopus.x = clamp(octopus.x + player.direction * 32, 130, 830);
+      addEffect(octopus.x, octopus.y - 86, octopus.health + (octopus.health === 1 ? " bite left" : " bites left"), "#eed9ff");
+      return;
+    }
+  } else {
+    if (octopus.cooldown || !closeVertically || Math.abs(distance) >= 54) return;
+    if (bitePlayer(distance, "octopus")) return;
+  }
+
+  octopus.phase = "wrap";
+  octopus.age = 0;
+  Object.assign(player, { vx: 0, vy: 0, biteTime: 0, invulnerable: 0 });
+  announce("The giant octopus wrapped its tentacles around you!");
+}
+
+function sharkAttack(cycle) {
+  if (cycle >= 1.7 && cycle < 2.28) return "charge";
+  if (cycle >= 1.15 && cycle < 1.7) return "ready";
+  return "swim";
+}
+
+function stepShark(dt, direction) {
+  const { player, shark } = run;
+  if (!shark.health) {
+    shark.defeatedFor += dt;
+    if (shark.defeatedFor >= .95) {
+      changeStage(LAKE, "Shark defeated. You escaped the octopus! Swim right to return to Summit Ridge.");
+    } else {
+      updateEffects(dt);
+    }
+    return;
+  }
+
+  swimPlayer(dt, direction, 78, 478);
+  const previousAttack = sharkAttack(shark.cycle);
+  shark.cycle = (shark.cycle + dt) % 3.15;
+  shark.cooldown = Math.max(0, shark.cooldown - dt);
+  const attack = sharkAttack(shark.cycle);
+  const dx = player.x - shark.x;
+  const dy = player.y - shark.y;
+  if (attack !== "charge") shark.direction = Math.sign(dx) || shark.direction;
+  if (attack === "swim") {
+    shark.x = approach(shark.x, clamp(player.x, 85, 875), 125 * dt);
+    shark.y = approach(shark.y, clamp(player.y, 103, 460), 100 * dt);
+  }
+  if (attack === "charge") {
+    if (previousAttack !== "charge") {
+      const distance = Math.max(1, Math.hypot(dx, dy));
+      shark.chargeX = dx / distance * 295;
+      shark.chargeY = dy / distance * 250;
+    }
+    shark.x = clamp(shark.x + shark.chargeX * dt, 85, 875);
+    shark.y = clamp(shark.y + shark.chargeY * dt, 103, 460);
+  }
+
+  if (!shark.cooldown && Math.abs(player.y - shark.y) < 39) {
+    if (biteReaches(shark.x, shark.y - 49, shark.y + 2, SHARK_REACH)) {
+      shark.health--;
+      shark.cooldown = .38;
+      if (attack === "charge") shark.cycle = 2.28;
+      shark.x = clamp(shark.x + player.direction * 49, 85, 875);
+      player.biteTime = 0;
+      if (shark.health) {
+        addEffect(shark.x, shark.y - 59, shark.health + (shark.health === 1 ? " life left" : " lives left"), "#b9f4ff");
+      } else {
+        run.score += 1000;
+        addEffect(shark.x, shark.y - 59, "Shark defeated! +1000", "#ffe3a5");
+        announce("Shark defeated. The octopus is letting you go.");
+      }
+    } else if (Math.abs(player.x - shark.x) < SHARK_REACH + 8 && bitePlayer(player.x - shark.x, "shark")) {
+      return;
+    }
+  }
+  updateEffects(dt);
 }
 
 function step(dt) {
@@ -1045,6 +1198,10 @@ function step(dt) {
   }
   if (stage === LAKE) {
     stepLake(dt, direction);
+    return;
+  }
+  if (stage === OCTOPUS_INSIDE) {
+    stepShark(dt, direction);
     return;
   }
   if (eagle && isDown("Space")) {
@@ -1199,8 +1356,7 @@ function step(dt) {
     }
   }
 
-  for (const effect of run.effects) effect.life -= dt;
-  run.effects = run.effects.filter((effect) => effect.life > 0);
+  updateEffects(dt);
 
   run.cameraX = approach(run.cameraX, clamp(player.x - WIDTH * .34, 0, stage.right - WIDTH), 600 * dt);
   if (stage !== CAVE && stage !== SNOWMAN_CAVE) {
@@ -1215,6 +1371,11 @@ function step(dt) {
 
 function addEffect(x, y, label, color) {
   run.effects.push({ x, y, label, color, life: .7 });
+}
+
+function updateEffects(dt) {
+  for (const effect of run.effects) effect.life -= dt;
+  run.effects = run.effects.filter((effect) => effect.life > 0);
 }
 
 startButton.addEventListener("click", startRun);
@@ -1733,6 +1894,131 @@ function drawLake(time) {
     ellipse("#f9b05a", 7, 2, 6, 3);
     ctx.restore();
   }
+  if (run.lake.octopus) drawOctopus(run.lake.octopus, time);
+}
+
+function drawOctopus(octopus, time) {
+  ctx.save();
+  ctx.translate(octopus.x, octopus.y);
+  ctx.lineCap = "round";
+  for (const side of [-1, 1]) {
+    for (let arm = 0; arm < 4; arm++) {
+      const reach = 59 + arm * 22;
+      const wave = reducedMotion ? 0 : Math.sin(time * 3 + arm) * 10;
+      const endY = -4 + arm * 7 + wave;
+      ctx.beginPath();
+      ctx.moveTo(side * (10 + arm * 6), -24 + arm * 6);
+      ctx.bezierCurveTo(side * 56, 70, side * (reach - 26), endY + 34, side * reach, endY);
+      ctx.lineWidth = 18 - arm * 2;
+      ctx.strokeStyle = arm % 2 ? "#73498e" : "#9d65b6";
+      ctx.stroke();
+      for (let cup = 0; cup < 3; cup++) {
+        ellipse("#d294c8", side * (reach - 7 - cup * 8), endY + 6 + cup * 5, 2.5);
+      }
+    }
+  }
+  ellipse("#543567", 0, -38, 55, 53);
+  ellipse(octopus.cooldown ? "#d587b9" : "#b479c4", -3, -43, 51, 49);
+  ellipse("#d2a1d4", -13, -72, 25, 10);
+  const opening = octopus.phase === "swallow" ? 28 : octopus.phase === "wrap" ? 18 : 8;
+  ellipse("#452b59", 0, -37, opening, opening * .65);
+  ellipse("#f7e5f4", -28, -50, 9, 12);
+  ellipse("#f7e5f4", 28, -50, 9, 12);
+  ellipse("#2e2848", -27, -45, 3.4, 4.6);
+  ellipse("#2e2848", 27, -45, 3.4, 4.6);
+  if (octopus.phase === "fight") {
+    for (let hit = 0; hit < OCTOPUS_HEALTH; hit++) {
+      ellipse(hit < octopus.health ? "#f2c6ff" : "#594275", (hit - 1) * 13, -106, 4);
+    }
+  }
+  ctx.restore();
+}
+
+function drawOctopusCapture(octopus, player, time) {
+  const swallowing = octopus.phase === "swallow";
+  const progress = swallowing ? clamp(octopus.age / .7, 0, 1) : clamp(octopus.age / .8, 0, 1);
+  drawAnimal(player.x, player.y, { ...player, invulnerable: 0 }, time, swallowing ? 1 - progress * .95 : 1);
+  if (!swallowing) {
+    ctx.save();
+    ctx.lineCap = "round";
+    for (let arm = 0; arm < 2; arm++) {
+      const reach = 63 - progress * 22;
+      const y = player.y - 19 + arm * 11;
+      ctx.beginPath();
+      ctx.moveTo(octopus.x - reach, octopus.y + 21 + arm * 10);
+      ctx.bezierCurveTo(player.x - reach, y - 32, player.x + reach + 8, y - 30, player.x + reach, y);
+      ctx.bezierCurveTo(player.x + reach - 2, y + 17, player.x - reach * .5, y + 12, player.x - reach * .72, y);
+      ctx.lineWidth = 10;
+      ctx.strokeStyle = arm ? "#a566ac" : "#904e9f";
+      ctx.stroke();
+      ellipse("#edadd6", player.x - reach * .5, y + 5, 3);
+      ellipse("#edadd6", player.x - reach * .15, y + 8, 3);
+    }
+    ctx.restore();
+  }
+}
+
+const octopusWater = ctx.createRadialGradient(470, 250, 40, 470, 250, 500);
+octopusWater.addColorStop(0, "#7f4e76");
+octopusWater.addColorStop(.6, "#4b3c69");
+octopusWater.addColorStop(1, "#201f39");
+
+function drawOctopusInside(time) {
+  ctx.fillStyle = octopusWater;
+  ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  ctx.save();
+  for (let rib = 0; rib < 8; rib++) {
+    const x = rib * 143 - 44;
+    ctx.beginPath();
+    ctx.moveTo(x - 76, 0);
+    ctx.bezierCurveTo(x + 121, 126, x - 58, 386, x + 61, HEIGHT);
+    ctx.lineWidth = 24;
+    ctx.strokeStyle = rib % 2 ? "#b9699252" : "#38254278";
+    ctx.stroke();
+  }
+  for (let bubble = 0; bubble < 23; bubble++) {
+    const x = randomAt(bubble + 1) * WIDTH;
+    const y = wrap(randomAt(bubble + 180) * HEIGHT - (reducedMotion ? 0 : time) * 13, HEIGHT);
+    ellipse("#e4a5d24d", x, y, 2 + randomAt(bubble + 16) * 4);
+  }
+  ctx.restore();
+  drawShark(run.shark);
+}
+
+function drawShark(shark) {
+  const attack = sharkAttack(shark.cycle);
+  const y = shark.y - 22 + shark.defeatedFor * 58;
+  if (shark.health) {
+    for (let life = 0; life < SHARK_HEALTH; life++) {
+      ellipse(life < shark.health ? "#b8eeff" : "#48374f", shark.x + (life - 4.5) * 9, y - 42, 3);
+    }
+  }
+  ctx.save();
+  ctx.translate(shark.x, y);
+  ctx.scale(shark.direction, 1);
+  ctx.globalAlpha = shark.health ? 1 : Math.max(0, 1 - shark.defeatedFor);
+  if (shark.health && attack === "ready") ellipse("#ffc08d45", 6, -1, 76, 37);
+  polygon("#4b6b92", [[-44, -6], [-71, -26], [-66, -2], [-73, 22], [-44, 11]]);
+  polygon("#6c93b2", [[-21, -11], [-12, -26], [2, -39], [1, -22], [15, -10]]);
+  polygon(shark.cooldown ? "#a8c8de" : "#608baa", [[-54, 1], [-34, -14], [-10, -20],
+    [23, -18], [48, -8], [63, 1], [54, 11], [23, 21], [-6, 19], [-36, 10]]);
+  polygon("#d7eef4", [[-42, 5], [0, 8], [25, 3], [55, 3], [57, 9], [24, 20], [-6, 19], [-36, 10]]);
+  polygon("#527ba1", [[8, 6], [-4, 28], [-18, 31], [-14, 22], [-8, 7]]);
+  const mouth = attack === "charge" ? 8 : 3;
+  ellipse("#30405c", 43, 9, 15, mouth);
+  if (attack !== "swim" && shark.health) {
+    for (let tooth = 0; tooth < 3; tooth++) {
+      const x = 35 + tooth * 7;
+      polygon("#f1fbff", [[x, 5], [x + 5, 5], [x + 2, 10]]);
+    }
+  }
+  for (let gill = 0; gill < 3; gill++) {
+    const x = 13 + gill * 5;
+    line("#426381", 1.8, [[x, -5], [x - 2, 4]]);
+  }
+  ellipse(shark.health && attack === "ready" ? "#ffbc83" : "#eef9ff", 39, -5, 5);
+  ellipse("#25334e", 40, -5, 2.9);
+  ctx.restore();
 }
 
 function drawNest(time) {
@@ -2021,6 +2307,7 @@ function drawLevel(time) {
   else if (stage === INSIDE) drawInsideTerrain();
   else if (stage === NEST) drawNest(time);
   else if (stage === LAKE) drawLake(time);
+  else if (stage === OCTOPUS_INSIDE) drawOctopusInside(time);
   else drawTrail(time);
   for (const item of run.pickups) {
     if (item.collected || item.x < cameraX - 22 || item.x > cameraX + WIDTH + 22) continue;
@@ -2042,7 +2329,10 @@ function drawLevel(time) {
   }
   const player = run.player;
   const worm = run.worm;
-  if (run.snowman?.carryTime != null) {
+  const octopus = run.lake?.octopus;
+  if (octopus && octopus.phase !== "fight") {
+    drawOctopusCapture(octopus, player, time);
+  } else if (run.snowman?.carryTime != null) {
     const age = run.snowman.carryTime;
     const dive = clamp(age / .65, 0, 1);
     const lift = clamp((age - .65) / 1.05, 0, 1);
